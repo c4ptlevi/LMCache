@@ -147,8 +147,14 @@ class TestCLI:
         ).encode()
         main(
             [
-                "query", "kvcache", "--prompt", "hello", "--model", "m",
-                "--format", "json",
+                "query",
+                "kvcache",
+                "--prompt",
+                "hello",
+                "--model",
+                "m",
+                "--format",
+                "json",
             ]
         )
         rendered = json.loads(capfd.readouterr().out)
@@ -187,29 +193,53 @@ class TestCLI:
         key, output = tmp_path / "key", tmp_path / "report.json"
         key.write_text("acceptance-file-key\n", encoding="utf-8")
         monkeypatch.setenv("LMCACHE_API_KEY", "ignored-environment-key")
-        main([
-            "query", "kvcache", "--prompt", "{a}|{b}|{c}", "--model", "m",
-            "--documents", f"a={first}", f"b={second}",
-            "--documents", f"c={first}",
-            "--world-size", "2", "--cache-salt", "tenant-a",
-            "--url", "cache.example:1234///", "--api-key-file", str(key),
-            "--format", "json", "--output", str(output), "-q",
-        ])
+        main(
+            [
+                "query",
+                "kvcache",
+                "--prompt",
+                "{a}|{b}|{c}",
+                "--model",
+                "m",
+                "--documents",
+                f"a={first}",
+                f"b={second}",
+                "--documents",
+                f"c={first}",
+                "--world-size",
+                "2",
+                "--cache-salt",
+                "tenant-a",
+                "--url",
+                "cache.example:1234///",
+                "--api-key-file",
+                str(key),
+                "--format",
+                "json",
+                "--output",
+                str(output),
+                "-q",
+            ]
+        )
         loader.return_value.encode.assert_called_once_with(
             "first\n|second|first\n", add_special_tokens=True
         )
         assert capfd.readouterr().out == ""
         report = json.loads(output.read_text(encoding="utf-8"))
         assert report["metrics"] == {
-            "model": "m", **_report(3, 0, 0, 0, {}, "MISS"), "cached_tokens_total": 3,
+            "model": "m",
+            **_report(3, 0, 0, 0, {}, "MISS"),
+            "cached_tokens_total": 3,
         }
         request = network.call_args.args[0]
         assert network.call_count == 1
         assert request.full_url == "http://cache.example:1234/directory/lookup"
         assert request.get_header("Authorization") == "Bearer acceptance-file-key"
         assert json.loads(request.data) == {
-            "token_ids": [11, 22, 33], "model_name": "m",
-            "world_size": 2, "cache_salt": "tenant-a",
+            "token_ids": [11, 22, 33],
+            "model_name": "m",
+            "world_size": 2,
+            "cache_salt": "tenant-a",
         }
 
     def test_terminal_unknown_and_same_output_file(
@@ -224,21 +254,34 @@ class TestCLI:
             EXAMPLES[3][1]
         ).encode()
         output = tmp_path / "report.txt"
-        main([
-            "query", "kvcache", "--prompt", "hello", "--model", "m",
-            "--output", str(output),
-        ])
+        main(
+            [
+                "query",
+                "kvcache",
+                "--prompt",
+                "hello",
+                "--model",
+                "m",
+                "--output",
+                str(output),
+            ]
+        )
         stdout = capfd.readouterr().out
         assert output.read_text(encoding="utf-8") == stdout
         for text in ("Query KV Cache", "N/A", "HIT", "l1/dram"):
             assert text in stdout
 
-    @pytest.mark.parametrize("flags", [
-        [], ["--prompt", "x"], ["--model", "m"],
-        ["--prompt", "x", "--model", "m", "--world-size", "0"],
-        ["--prompt", "x", "--model", "m", "--world-size", "-1"],
-        ["--prompt", "x", "--model", "m", "--world-size", "1.5"],
-    ])
+    @pytest.mark.parametrize(
+        "flags",
+        [
+            [],
+            ["--prompt", "x"],
+            ["--model", "m"],
+            ["--prompt", "x", "--model", "m", "--world-size", "0"],
+            ["--prompt", "x", "--model", "m", "--world-size", "-1"],
+            ["--prompt", "x", "--model", "m", "--world-size", "1.5"],
+        ],
+    )
     def test_invalid_arguments_before_io(
         self,
         flags: list[str],
@@ -253,10 +296,23 @@ class TestCLI:
         loader.assert_not_called()
         network.assert_not_called()
 
-    @pytest.mark.parametrize("failure", [
-        "tokenizer", "empty", "placeholder", "document", "auth",
-        "connection", "timeout", "server", "unauthorized", "json", "utf8", "reply",
-    ])
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            "tokenizer",
+            "empty",
+            "placeholder",
+            "document",
+            "auth",
+            "connection",
+            "timeout",
+            "server",
+            "unauthorized",
+            "json",
+            "utf8",
+            "reply",
+        ],
+    )
     def test_errors_emit_no_report(
         self,
         failure: str,
@@ -285,8 +341,11 @@ class TestCLI:
         elif failure in ("server", "unauthorized"):
             code = 401 if failure == "unauthorized" else 503
             network.side_effect = urllib.error.HTTPError(
-                "http://127.0.0.1:9300/directory/lookup", code, "unavailable",
-                None, io.BytesIO(b'{"error":"unavailable"}'),
+                "http://127.0.0.1:9300/directory/lookup",
+                code,
+                "unavailable",
+                None,
+                io.BytesIO(b'{"error":"unavailable"}'),
             )
         else:
             payloads = {"json": b"not-json", "utf8": b"\xff", "reply": b"[]"}
@@ -294,10 +353,17 @@ class TestCLI:
                 failure
             ]
         with pytest.raises(SystemExit) as exc:
-            main([
-                "query", "kvcache", *flags, "--format", "json",
-                "--output", str(output),
-            ])
+            main(
+                [
+                    "query",
+                    "kvcache",
+                    *flags,
+                    "--format",
+                    "json",
+                    "--output",
+                    str(output),
+                ]
+            )
         assert exc.value.code == (2 if failure == "auth" else 1)
         captured = capfd.readouterr()
         diagnostic = captured.err + "\n".join(lmcache_logs.messages)
@@ -325,10 +391,16 @@ class TestCLI:
         monkeypatch.setitem(sys.modules, "transformers", None)
         with patch("urllib.request.urlopen") as network:
             with pytest.raises(SystemExit) as exc:
-                main([
-                    "query", "kvcache", "--prompt", "hello",
-                    "--model", "local-model",
-                ])
+                main(
+                    [
+                        "query",
+                        "kvcache",
+                        "--prompt",
+                        "hello",
+                        "--model",
+                        "local-model",
+                    ]
+                )
         assert exc.value.code == 1
         captured = capfd.readouterr()
         diagnostic = captured.err + "\n".join(lmcache_logs.messages)
@@ -352,25 +424,43 @@ def test_request_conforms_to_model(
         for _ in range(1000)
     ]
     for index, ids in enumerate(sequences):
-        model = rng.choice([
-            "org/model", r"C:\models\local tokenizer", f"local-model-{index % 7}",
-        ])
+        model = rng.choice(
+            [
+                "org/model",
+                r"C:\models\local tokenizer",
+                f"local-model-{index % 7}",
+            ]
+        )
         world = rng.randrange(1, 9)
         salt = rng.choice(["", "_default", "tenant-a", "two words", "caf\u00e9"])
         loader.return_value.encode.return_value = ids[:]
         network.reset_mock()
-        main([
-            "query", "kvcache", "--prompt", "raw text", "--model", model,
-            "--world-size", str(world), "--cache-salt", salt, "--format", "json",
-        ])
+        main(
+            [
+                "query",
+                "kvcache",
+                "--prompt",
+                "raw text",
+                "--model",
+                model,
+                "--world-size",
+                str(world),
+                "--cache-salt",
+                salt,
+                "--format",
+                "json",
+            ]
+        )
         assert network.call_count == 1
         # Spec.makeRequest is the identity constructor over these four arguments.
         assert json.loads(network.call_args.args[0].data) == {
-            "token_ids": ids, "model_name": model,
-            "world_size": world, "cache_salt": salt,
+            "token_ids": ids,
+            "model_name": model,
+            "world_size": world,
+            "cache_salt": salt,
         }
-        assert (
-            json.loads(capfd.readouterr().out)["metrics"]["prompt_tokens"] == len(ids)
+        assert json.loads(capfd.readouterr().out)["metrics"]["prompt_tokens"] == len(
+            ids
         )
     print(f"request implementation and model agree on {len(sequences)} cases")
 
@@ -381,31 +471,42 @@ def coverage() -> ModuleType:
     return importlib.import_module("lmcache.cli.commands.query._kvcache")
 
 
-@pytest.mark.parametrize(("count", "body", "expected"), EXAMPLES + [
-    (0, {"chunks": 0, "results": []}, _report(0, 0, 0, 0, {}, "MISS")),
-    (
-        10,
-        {"chunks": 2, "results": [
-            _row("aa", [1, 2, 3, 4], "l1/dram"),
-            _row("bb", [5, 6, 7, 8], "l1/dram"),
-        ]},
-        _report(10, 2, 2, 8, {"l1/dram": 2}, "HIT"),
-    ),
-    (
-        8,
-        {"chunks": 2, "results": [_row("aa", []), _row("bb", [1, 2, 3, 4])]},
-        _report(8, 0, 2, 0, {}, "MISS"),
-    ),
-    (
-        8,
-        {"chunks": 2, "ignored": {"future": True}, "results": [
-            _row("aa", [], "l2/fs", "l2/fs", rank=1, group=2),
-            _row("aa", [1, 2, 3, 4], rank=0),
-            _row("bb", []),
-        ]},
-        _report(8, 1, 2, 4, {"l2/fs": 1}, "PARTIAL"),
-    ),
-])
+@pytest.mark.parametrize(
+    ("count", "body", "expected"),
+    EXAMPLES
+    + [
+        (0, {"chunks": 0, "results": []}, _report(0, 0, 0, 0, {}, "MISS")),
+        (
+            10,
+            {
+                "chunks": 2,
+                "results": [
+                    _row("aa", [1, 2, 3, 4], "l1/dram"),
+                    _row("bb", [5, 6, 7, 8], "l1/dram"),
+                ],
+            },
+            _report(10, 2, 2, 8, {"l1/dram": 2}, "HIT"),
+        ),
+        (
+            8,
+            {"chunks": 2, "results": [_row("aa", []), _row("bb", [1, 2, 3, 4])]},
+            _report(8, 0, 2, 0, {}, "MISS"),
+        ),
+        (
+            8,
+            {
+                "chunks": 2,
+                "ignored": {"future": True},
+                "results": [
+                    _row("aa", [], "l2/fs", "l2/fs", rank=1, group=2),
+                    _row("aa", [1, 2, 3, 4], rank=0),
+                    _row("bb", []),
+                ],
+            },
+            _report(8, 1, 2, 4, {"l2/fs": 1}, "PARTIAL"),
+        ),
+    ],
+)
 def test_summary_examples(
     count: int,
     body: dict[str, object],
@@ -420,37 +521,79 @@ def test_summary_examples(
     assert body == original
 
 
-@pytest.mark.parametrize(("prompt", "body"), [
-    *[(bad, {"chunks": 0, "results": []}) for bad in (-1, True, 1.5, "8", None)],
-    *[(8, bad) for bad in (None, [], "reply", 1, {})],
-    *[(8, {"chunks": bad, "results": []}) for bad in (-1, True, 1.5, "0", None, 9)],
-    (8, {"chunks": 0}),
-    *[(8, {"chunks": 0, "results": bad}) for bad in (None, {}, (), "rows")],
-    *[(8, {"chunks": 1, "results": [bad]}) for bad in (None, [], {}, 1)],
-    *[(8, {"chunks": 1, "results": [{**_row("aa", []), "key": bad}]})
-      for bad in (None, [], {}, {"chunk_hash_hex": ""}, {"chunk_hash_hex": 1})],
-    *[(8, {"chunks": 1, "results": [{**_row("aa", []), "placements": bad}]})
-      for bad in (None, {}, [None], [{}], [{"tier": "", "backend": "fs"}],
-                  [{"tier": "l1", "backend": ""}],
-                  [{"tier": 1, "backend": "fs"}],
-                  [{"tier": "l1", "backend": False}])],
-    *[(8, {"chunks": 1, "results": [{**_row("aa", []), "token_ids": bad}]})
-      for bad in (None, (), "ids", [1, "2"], [True], [1.5])],
-    (8, {"chunks": 1, "results": [
-        {key: value for key, value in _row("aa", []).items() if key != "token_ids"}
-    ]}),
-    (8, {"chunks": 1, "results": [
-        {key: value for key, value in _row("aa", []).items() if key != "placements"}
-    ]}),
-    (8, {"chunks": 1, "results": []}),
-    (8, {"chunks": 1, "results": [_row("aa", []), _row("bb", [])]}),
-    (8, {"chunks": 2, "results": [_row("aa", []), _row("aa", [])]}),
-    (8, {"chunks": 1, "results": [_row("aa", [1]), _row("aa", [1, 2])]}),
-    (1, {"chunks": 1, "results": [_row("aa", [1, 2], "l1/dram")]}),
-    (2, {"chunks": 2, "results": [
-        _row("aa", [1, 2, 3], "l1/dram"), _row("bb", [], "l2/fs"),
-    ]}),
-])
+@pytest.mark.parametrize(
+    ("prompt", "body"),
+    [
+        *[(bad, {"chunks": 0, "results": []}) for bad in (-1, True, 1.5, "8", None)],
+        *[(8, bad) for bad in (None, [], "reply", 1, {})],
+        *[(8, {"chunks": bad, "results": []}) for bad in (-1, True, 1.5, "0", None, 9)],
+        (8, {"chunks": 0}),
+        *[(8, {"chunks": 0, "results": bad}) for bad in (None, {}, (), "rows")],
+        *[(8, {"chunks": 1, "results": [bad]}) for bad in (None, [], {}, 1)],
+        *[
+            (8, {"chunks": 1, "results": [{**_row("aa", []), "key": bad}]})
+            for bad in (None, [], {}, {"chunk_hash_hex": ""}, {"chunk_hash_hex": 1})
+        ],
+        *[
+            (8, {"chunks": 1, "results": [{**_row("aa", []), "placements": bad}]})
+            for bad in (
+                None,
+                {},
+                [None],
+                [{}],
+                [{"tier": "", "backend": "fs"}],
+                [{"tier": "l1", "backend": ""}],
+                [{"tier": 1, "backend": "fs"}],
+                [{"tier": "l1", "backend": False}],
+            )
+        ],
+        *[
+            (8, {"chunks": 1, "results": [{**_row("aa", []), "token_ids": bad}]})
+            for bad in (None, (), "ids", [1, "2"], [True], [1.5])
+        ],
+        (
+            8,
+            {
+                "chunks": 1,
+                "results": [
+                    {
+                        key: value
+                        for key, value in _row("aa", []).items()
+                        if key != "token_ids"
+                    }
+                ],
+            },
+        ),
+        (
+            8,
+            {
+                "chunks": 1,
+                "results": [
+                    {
+                        key: value
+                        for key, value in _row("aa", []).items()
+                        if key != "placements"
+                    }
+                ],
+            },
+        ),
+        (8, {"chunks": 1, "results": []}),
+        (8, {"chunks": 1, "results": [_row("aa", []), _row("bb", [])]}),
+        (8, {"chunks": 2, "results": [_row("aa", []), _row("aa", [])]}),
+        (8, {"chunks": 1, "results": [_row("aa", [1]), _row("aa", [1, 2])]}),
+        (1, {"chunks": 1, "results": [_row("aa", [1, 2], "l1/dram")]}),
+        (
+            2,
+            {
+                "chunks": 2,
+                "results": [
+                    _row("aa", [1, 2, 3], "l1/dram"),
+                    _row("bb", [], "l2/fs"),
+                ],
+            },
+        ),
+    ],
+)
 def test_summary_rejects_malformed(
     prompt: object,
     body: object,
@@ -509,10 +652,15 @@ def test_summary_conforms_to_model(coverage: ModuleType) -> None:
                     if known is not None and (index == 0 or rng.choice([False, True]))
                     else []
                 )
-                rows.append(_row(
-                    f"{chunk_index:02x}", tokens, *labels,
-                    rank=index % 2, group=index // 2,
-                ))
+                rows.append(
+                    _row(
+                        f"{chunk_index:02x}",
+                        tokens,
+                        *labels,
+                        rank=index % 2,
+                        group=index // 2,
+                    )
+                )
         prompt = sum(tokens or 1 for _, tokens in chunks) + rng.randrange(5)
         expected = _model_summary(prompt, chunks)
         duplicated = copy.deepcopy(rows + rows)
