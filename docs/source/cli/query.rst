@@ -11,7 +11,126 @@ result as a metrics report. It has three targets:
 * ``engine`` — send one OpenAI-compatible inference request to a serving
   engine's HTTP API and report token and latency metrics.
 * ``coordinator`` — read one of the MP coordinator's read-only HTTP APIs.
-* ``kvcache`` — query KV-cache endpoints (not implemented yet).
+* ``kvcache`` — look up prompt cache coverage on the MP coordinator.
+
+
+query kvcache
+-------------
+
+Expand and tokenize one prompt, then send one JSON ``POST /directory/lookup``
+to the MP coordinator. The default ``--url`` is ``http://127.0.0.1:9300``;
+scheme-less URLs use HTTP and trailing slashes are removed. The request has a
+10-second timeout. This command only looks up directory hints: it does not
+store or retrieve KV data or show per-chunk details.
+
+.. code-block:: bash
+
+   lmcache query kvcache --prompt "{ctx} Summarize this document." \
+     --documents ctx=context.txt --model meta-llama/Llama-3.1-8B-Instruct \
+     --world-size 2 --cache-salt tenant-a --format json
+
+Options
+~~~~~~~
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 15 55
+
+   * - Flag
+     - Required
+     - Description
+   * - ``--prompt TEXT``
+     - Yes
+     - Raw prompt with optional ``{name}`` document placeholders.
+   * - ``--model ID``
+     - Yes
+     - Model/tokenizer ID or local tokenizer path matching the stored input.
+   * - ``--documents NAME=PATH ...``
+     - No
+     - Expand documents through the same PromptBuilder as ``query engine``.
+       Accepts multiple values and repeated flags.
+   * - ``--url URL``
+     - No
+     - Coordinator base URL (default: ``http://127.0.0.1:9300``).
+   * - ``--world-size N``
+     - No
+     - Positive stored-request world size (default: 1).
+   * - ``--cache-salt SALT``
+     - No
+     - Exact stored-request salt (default: empty string; no sentinel conversion).
+   * - ``--api-key-file PATH``
+     - No
+     - API key file, taking precedence over ``LMCACHE_API_KEY`` and
+       ``LMCACHE_API_KEY_FILE``.
+   * - ``--format FORMAT``
+     - No
+     - ``terminal`` (default) or ``json``.
+   * - ``--output PATH``
+     - No
+     - Save the same formatted report to a file.
+   * - ``-q`` / ``--quiet``
+     - No
+     - Suppress stdout while still writing ``--output``.
+
+Tokenization and namespace
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The optional ``transformers`` tokenizer is loaded using the bench commands'
+helper. If it is unavailable or the model cannot load, lookup fails with a
+diagnostic naming the model and local-path remedy. Help does not load it.
+Encoding uses ``add_special_tokens=True``; no chat template is applied.
+The expanded raw prompt, model/tokenizer, special token convention, world size,
+salt and untagged namespace (empty tags) must match storage. A different chat
+template or tokenizer can therefore explain a MISS even when related input
+has been served.
+
+Coverage report
+~~~~~~~~~~~~~~~
+
+For example, a 10-token prompt with two complete chunks, one cached 4-token
+chunk at both ``l1/dram`` and ``l2/fs``, produces:
+
+.. code-block:: json
+
+   {
+     "title": "Query KV Cache",
+     "metrics": {
+       "model": "m",
+       "prompt_tokens": 10,
+       "cached_chunks_hit": 1,
+       "cached_chunks_total": 2,
+       "cached_tokens_hit": 4,
+       "cached_tokens_total": 10,
+       "cached_chunk_location": {"l1/dram": 1, "l2/fs": 1},
+       "cache_status": "PARTIAL"
+     }
+   }
+
+``cached_chunks_hit`` counts distinct chunk hashes with any placement, not
+rank, object-group, owner or replica rows. ``cached_chunk_location`` counts
+each hash once per tier/backend, with labels sorted. A hash can appear at
+several locations, so their counts need not sum to the fleet hit count.
+
+``cached_tokens_hit`` sums each cached hash's nonempty token metadata once.
+Metadata from another row of the same hash is sufficient; if any cached hash
+has no token metadata, this field is ``null`` in JSON and ``N/A`` in terminal
+output. With no cached chunks it is zero. ``cached_tokens_total`` and
+``prompt_tokens`` both count the full encoded prompt. No chunk size is inferred
+from the prompt length.
+
+``cache_status`` is ``MISS`` for zero hits (including zero complete chunks),
+``HIT`` when all nonzero complete chunks have a placement, and ``PARTIAL``
+otherwise. Incomplete trailing tokens are not looked up: a HIT can leave a
+suffix uncached or have unknown cached-token coverage. Any-placement presence
+does not certify every rank or object group, a contiguous reusable prefix, or
+successful retrieval. Placements and token metadata are separate, eventually
+consistent directory observations, not an atomic serving-availability check.
+
+Success exits ``0``. Missing required flags, nonpositive world size and invalid
+authentication configuration exit ``2``. Prompt/document, tokenizer, transport,
+HTTP, decoding and malformed-reply errors exit ``1``, diagnose on stderr and
+produce no metrics report or result file. HTTP 401 explains how to supply an
+API key.
 
 
 query engine
