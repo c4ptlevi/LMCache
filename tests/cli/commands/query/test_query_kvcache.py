@@ -73,16 +73,50 @@ def _report(
 
 EXAMPLES: list[tuple[int, dict[str, object], dict[str, object]]] = [
     (
-        8,
+        512,
         {
             "chunks": 2,
             "results": [
-                _row("aa", [1, 2, 3, 4], "l1/dram"),
-                _row("aa", [1, 2, 3, 4], "l1/dram", rank=1),
-                _row("bb", [5, 6, 7, 8], "l1/dram"),
+                _row("ff", list(range(256)), "l1/dram"),
+                _row("ff", list(range(256)), "l1/dram", rank=1),
+                _row("00", list(range(256, 512)), "l1/dram"),
+                _row("00", list(range(256, 512)), rank=1),
             ],
         },
-        _report(8, 2, 2, 8, {"l1/dram": 2}, "HIT"),
+        _report(512, 1, 2, 256, {"l1/dram": 1}, "PARTIAL"),
+    ),
+    (
+        512,
+        {
+            "chunks": 2,
+            "results": [
+                _row("ff", list(range(256))),
+                _row("00", list(range(256, 512)), "l1/dram"),
+            ],
+        },
+        _report(512, 0, 2, 0, {}, "MISS"),
+    ),
+    (
+        512,
+        {
+            "chunks": 2,
+            "results": [
+                _row("ff", list(range(256)), "l1/dram"),
+                _row("00", list(range(256, 512)), "l1/dram"),
+            ],
+        },
+        _report(512, 2, 2, 512, {"l1/dram": 2}, "HIT"),
+    ),
+    (
+        512,
+        {
+            "chunks": 2,
+            "results": [
+                _row("ff", list(range(256)), "l1/dram"),
+                _row("00", [], "l1/dram"),
+            ],
+        },
+        _report(512, 2, 2, None, {"l1/dram": 2}, "HIT"),
     ),
     (
         10,
@@ -96,17 +130,6 @@ EXAMPLES: list[tuple[int, dict[str, object], dict[str, object]]] = [
         _report(10, 1, 2, 4, {"l1/dram": 1, "l2/fs": 1}, "PARTIAL"),
     ),
     (3, {"chunks": 0, "results": []}, _report(3, 0, 0, 0, {}, "MISS")),
-    (
-        8,
-        {
-            "chunks": 2,
-            "results": [
-                _row("aa", [1, 2, 3, 4], "l1/dram"),
-                _row("bb", [], "l1/dram"),
-            ],
-        },
-        _report(8, 2, 2, None, {"l1/dram": 2}, "HIT"),
-    ),
 ]
 
 
@@ -131,12 +154,19 @@ def lookup_io(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[MagicMock, Magi
 class TestCLI:
     """Exercise discovery, arguments, encoding, wire handling and real renderers."""
 
-    @pytest.mark.parametrize(("count", "body", "expected"), EXAMPLES)
+    @pytest.mark.parametrize(
+        ("count", "body", "expected", "world"),
+        [
+            (count, body, expected, 2 if index == 0 else 1)
+            for index, (count, body, expected) in enumerate(EXAMPLES)
+        ],
+    )
     def test_examples(
         self,
         count: int,
         body: dict[str, object],
         expected: dict[str, object],
+        world: int,
         lookup_io: tuple[MagicMock, MagicMock],
         capfd: pytest.CaptureFixture[str],
     ) -> None:
@@ -153,6 +183,7 @@ class TestCLI:
                 "hello",
                 "--model",
                 "m",
+                *(["--world-size", str(world)] if world != 1 else []),
                 "--format",
                 "json",
             ]
@@ -175,7 +206,7 @@ class TestCLI:
         assert json.loads(request.data) == {
             "token_ids": list(range(count)),
             "model_name": "m",
-            "world_size": 1,
+            "world_size": world,
             "cache_salt": "",
         }
 
@@ -249,7 +280,7 @@ class TestCLI:
         capfd: pytest.CaptureFixture[str],
     ) -> None:
         loader, network = lookup_io
-        loader.return_value.encode.return_value = list(range(8))
+        loader.return_value.encode.return_value = list(range(EXAMPLES[3][0]))
         network.return_value.__enter__.return_value.read.return_value = json.dumps(
             EXAMPLES[3][1]
         ).encode()
@@ -311,6 +342,7 @@ class TestCLI:
             "json",
             "utf8",
             "reply",
+            "suffix",
         ],
     )
     def test_errors_emit_no_report(
@@ -347,6 +379,16 @@ class TestCLI:
                 None,
                 io.BytesIO(b'{"error":"unavailable"}'),
             )
+        elif failure == "suffix":
+            network.return_value.__enter__.return_value.read.return_value = json.dumps(
+                {
+                    "chunks": 2,
+                    "results": [
+                        _row("ff", []),
+                        {**_row("00", [], "l1/dram"), "token_ids": [True]},
+                    ],
+                }
+            ).encode()
         else:
             payloads = {"json": b"not-json", "utf8": b"\xff", "reply": b"[]"}
             network.return_value.__enter__.return_value.read.return_value = payloads[
@@ -503,7 +545,65 @@ def coverage() -> ModuleType:
                     _row("bb", []),
                 ],
             },
-            _report(8, 1, 2, 4, {"l2/fs": 1}, "PARTIAL"),
+            _report(8, 0, 2, 0, {}, "MISS"),
+        ),
+        (
+            8,
+            {
+                "chunks": 2,
+                "results": [
+                    _row("ff", [], "l2/fs", "l2/fs", rank=0),
+                    _row("ff", [1, 2, 3, 4], "l1/dram", rank=1),
+                    _row("00", []),
+                ],
+            },
+            _report(8, 1, 2, 4, {"l1/dram": 1, "l2/fs": 1}, "PARTIAL"),
+        ),
+        (
+            8,
+            {
+                "chunks": 2,
+                "results": [
+                    _row("ff", [], "l1/dram"),
+                    _row("00", [1, 2, 3, 4]),
+                ],
+            },
+            _report(8, 1, 2, None, {"l1/dram": 1}, "PARTIAL"),
+        ),
+        (
+            8,
+            {
+                "chunks": 2,
+                "results": [
+                    _row("ff", [1, 2], "l1/dram", group=0),
+                    _row("ff", [1, 2], group=1),
+                    _row("00", [3, 4], "l2/s3"),
+                ],
+            },
+            _report(8, 0, 2, 0, {}, "MISS"),
+        ),
+        (
+            8,
+            {
+                "chunks": 2,
+                "results": [
+                    _row("ff", [1, 2], "l1/dram"),
+                    _row("00", [3, 4], "l2/s3"),
+                    _row("ff", [1, 2], rank=1),
+                ],
+            },
+            _report(8, 0, 2, 0, {}, "MISS"),
+        ),
+        (
+            2,
+            {
+                "chunks": 2,
+                "results": [
+                    _row("ff", [1], "l1/dram"),
+                    _row("00", list(range(8))),
+                ],
+            },
+            _report(2, 1, 2, 1, {"l1/dram": 1}, "PARTIAL"),
         ),
     ],
 )
@@ -604,31 +704,132 @@ def test_summary_rejects_malformed(
         coverage.summarize_lookup(prompt, body)
 
 
+@pytest.mark.parametrize("prefix_lengths", [[], [2], [None], [1, None]])
+@pytest.mark.parametrize("partial_group", [False, True])
+def test_prefix_suffix_invariance(
+    prefix_lengths: list[int | None],
+    partial_group: bool,
+    coverage: ModuleType,
+) -> None:
+    """Valid suffix changes cannot expose coverage beyond a retained gap."""
+    rng = random.Random(6327)
+    prefix = [
+        _row(f"{255 - index:02x}", list(range(length or 0)), "l1/dram")
+        for index, length in enumerate(prefix_lengths)
+    ]
+    gap = [_row("80", [])]
+    if partial_group:
+        gap.insert(0, _row("80", [], "l2/fs", group=1))
+    expected_tokens = (
+        None
+        if None in prefix_lengths
+        else sum(length for length in prefix_lengths if length is not None)
+    )
+    for _ in range(64):
+        suffix = [
+            _row(
+                f"{index:02x}",
+                list(range(rng.randrange(5))),
+                *rng.choices(["l2/s3", "l2/fs", "l1/dram"], k=rng.randrange(4)),
+            )
+            for index in range(rng.randrange(6))
+        ]
+        total = len(prefix_lengths) + 1 + len(suffix)
+        body = {"chunks": total, "results": prefix + gap + suffix}
+        before = copy.deepcopy(body)
+        assert asdict(coverage.summarize_lookup(128, body)) == _report(
+            128,
+            len(prefix_lengths),
+            total,
+            expected_tokens,
+            {"l1/dram": len(prefix_lengths)} if prefix_lengths else {},
+            "PARTIAL" if prefix_lengths else "MISS",
+        )
+        assert body == before
+
+
+@pytest.mark.parametrize(
+    ("prompt", "rows", "chunks"),
+    [
+        *[
+            (8, [_row("ff", []), bad], 2)
+            for bad in (
+                None,
+                {**_row("00", []), "key": {}},
+                {**_row("00", []), "placements": None},
+                {**_row("00", []), "placements": [{"tier": "l2", "backend": ""}]},
+                {**_row("00", []), "token_ids": [True]},
+                {**_row("00", []), "token_ids": [1, "2"]},
+            )
+        ],
+        (
+            8,
+            [_row("ff", []), _row("00", [1]), _row("00", [1, 2], rank=1)],
+            2,
+        ),
+        (8, [_row("ff", []), _row("00", [])], 1),
+        (2, [_row("ff", []), _row("00", [1, 2, 3], "l2/s3")], 2),
+        (
+            3,
+            [
+                _row("ff", [], "l1/dram"),
+                _row("80", []),
+                _row("00", [1, 2, 3, 4], "l2/s3"),
+            ],
+            3,
+        ),
+        (
+            3,
+            [
+                _row("ff", [], "l1/dram"),
+                _row("80", []),
+                _row("00", [1, 2, 3, 4], "l2/s3"),
+                _row("00", [], rank=1),
+            ],
+            3,
+        ),
+    ],
+)
+def test_summary_validation_after_gap(
+    prompt: int,
+    rows: list[object],
+    chunks: int,
+    coverage: ModuleType,
+) -> None:
+    """A gap cannot hide invalid suffixes or the whole-reply placed-token bound."""
+    with pytest.raises(ValueError, match=r"\S"):
+        coverage.summarize_lookup(prompt, {"chunks": chunks, "results": rows})
+
+
 Chunk = tuple[list[list[str]], int | None]
 
 
 def _model_cached_tokens(chunks: list[Chunk]) -> int | None:
-    """Port Spec.cachedTokens, including unknown propagation only for hits."""
+    """Port Spec.tokenSum over the already selected reusable prefix."""
     if not chunks:
         return 0
-    copies, tokens = chunks[0]
+    _, tokens = chunks[0]
     rest = _model_cached_tokens(chunks[1:])
-    if any(bool(placements) for placements in copies):
-        return None if tokens is None or rest is None else tokens + rest
-    return rest
+    return None if tokens is None or rest is None else tokens + rest
 
 
 def _model_summary(prompt: int, chunks: list[Chunk]) -> dict[str, object]:
     """Port Spec.summarize using normalized chunks and injective string labels."""
-    hits = sum(any(bool(placements) for placements in copies) for copies, _ in chunks)
-    labels = sorted({label for copies, _ in chunks for row in copies for label in row})
+    prefix: list[Chunk] = []
+    for copies, tokens in chunks:
+        # Spec.hasPlacement followed by Spec.reusablePrefix.
+        if not copies or not all(bool(placements) for placements in copies):
+            break
+        prefix.append((copies, tokens))
+    hits = len(prefix)
+    labels = sorted({label for copies, _ in prefix for row in copies for label in row})
     locations = {
-        label: sum(any(label in row for row in copies) for copies, _ in chunks)
+        label: sum(any(label in row for row in copies) for copies, _ in prefix)
         for label in labels
     }
     status = "MISS" if hits == 0 else "HIT" if hits == len(chunks) else "PARTIAL"
     return _report(
-        prompt, hits, len(chunks), _model_cached_tokens(chunks), locations, status
+        prompt, hits, len(chunks), _model_cached_tokens(prefix), locations, status
     )
 
 
@@ -639,6 +840,7 @@ def test_summary_conforms_to_model(coverage: ModuleType) -> None:
     for _ in range(2000):
         chunks: list[Chunk] = []
         rows: list[dict[str, object]] = []
+        duplicated: list[dict[str, object]] = []
         for chunk_index in range(rng.randrange(7)):
             known = rng.choice([None, 1, 2, 4])
             copies = [
@@ -646,29 +848,34 @@ def test_summary_conforms_to_model(coverage: ModuleType) -> None:
                 for _ in range(rng.randrange(1, 5))
             ]
             chunks.append((copies, known))
+            chunk_rows: list[dict[str, object]] = []
             for index, labels in enumerate(copies):
                 tokens = (
                     [rng.randrange(100) for _ in range(known)]
                     if known is not None and (index == 0 or rng.choice([False, True]))
                     else []
                 )
-                rows.append(
+                chunk_rows.append(
                     _row(
-                        f"{chunk_index:02x}",
+                        f"{255 - chunk_index:02x}",
                         tokens,
                         *labels,
                         rank=index % 2,
                         group=index // 2,
                     )
                 )
+            rows.extend(chunk_rows)
+            variant = copy.deepcopy(chunk_rows + chunk_rows)
+            rng.shuffle(variant)
+            for row in variant:
+                placements = row["placements"]
+                assert isinstance(placements, list)
+                doubled = placements * 2
+                rng.shuffle(doubled)
+                row["placements"] = doubled
+            duplicated.extend(variant)
         prompt = sum(tokens or 1 for _, tokens in chunks) + rng.randrange(5)
         expected = _model_summary(prompt, chunks)
-        duplicated = copy.deepcopy(rows + rows)
-        rng.shuffle(duplicated)
-        for row in duplicated:
-            placements = row["placements"]
-            assert isinstance(placements, list)
-            row["placements"] = list(reversed(placements * 2))
         for results in (rows, duplicated):
             body = {"chunks": len(chunks), "results": results, "unused": None}
             before = copy.deepcopy(body)
@@ -677,7 +884,7 @@ def test_summary_conforms_to_model(coverage: ModuleType) -> None:
             assert body == before
             assert 0 <= actual.cached_chunks_hit <= actual.cached_chunks_total
             assert all(
-                count <= actual.cached_chunks_hit
+                0 < count <= actual.cached_chunks_hit
                 for count in actual.cached_chunk_location.values()
             )
             assert list(actual.cached_chunk_location) == sorted(
