@@ -168,8 +168,8 @@ reconstructed here.
 - `cache_status` (`HIT`, `PARTIAL`, `MISS`)
 
 The report title is `Query KV Cache`. JSON preserves numeric counts and maps.
-For a 10-token prompt, two complete chunks and one cached 4-token chunk with
-copies in two compartments, the metrics are:
+For a 10-token prompt, two complete chunks, a reusable first 4-token chunk with
+copies in two compartments and an unplaced second chunk, the metrics are:
 
 ```json
 {
@@ -190,32 +190,57 @@ copies in two compartments, the metrics are:
 #### Aggregation and limitations
 
 The pure `summarize_lookup(prompt_tokens, body)` groups rows by
-`key.chunk_hash_hex`. Any placement makes that hash cached, matching the
-coordinator's accounting. Multiple rank, object-group, owner and replica rows
-cannot multiply `cached_chunks_hit`. Each hash counts once per tier/backend in
-the sorted `cached_chunk_location` map; location counts can overlap.
+`key.chunk_hash_hex` in first-occurrence response order, never hash sort order.
+A hash qualifies only when every returned row has at least one placement,
+including each rank and object-group row. Hashes are prefix-chained, so select
+only the leading qualifying run, stopping before the first incomplete chunk.
+Later placed chunks cannot contribute. This reusable-prefix estimate differs
+from the coordinator's unchanged any-placement telemetry.
 
-Sum nonempty token metadata lengths once per cached hash. Metadata on an
-unplaced row of the same hash is sufficient. If any cached hash lacks metadata
-on all rows, `cached_tokens_hit` is unknown (`null` in JSON, `N/A` in terminal).
-No hits gives zero. Uncached hashes never affect token coverage.
+Count each prefix hash once in `cached_chunks_hit`; rank, object-group, owner
+and replica copies cannot multiply it. `cached_chunks_total` remains the full
+response distinct-hash count. Union each prefix hash's placement labels and
+count it once per tier/backend in the sorted `cached_chunk_location` map.
+Rows may use different locations; no common location is required, and location
+counts can overlap.
+
+Sum nonempty token metadata lengths once per prefix hash, using any row's
+metadata for that hash. If any hash in the prefix lacks metadata on all rows,
+`cached_tokens_hit` is unknown (`null` in JSON, `N/A` in terminal).
+Unknown suffix metadata after a gap cannot affect the reported prefix count.
+An empty prefix gives zero tokens and no locations. All reported hit counts,
+tokens and locations are prefix-only.
 `cached_tokens_total` is the full encoded prompt count, not inferred chunk size.
 
-Status is MISS for zero hits, including zero complete chunks; HIT for nonzero
-presence of all complete chunks; PARTIAL otherwise. Unknown tokens do not
-change placement status. Trailing tokens in an incomplete suffix are not
-looked up, even on HIT. These are eventually consistent, advisory directory
-hints: placements and metadata are read separately. They do not prove every
-rank/object group is available, a reusable contiguous prefix, an atomic
-snapshot or successful serving/retrieval.
+Status is MISS for an empty prefix, including zero complete chunks; HIT for a
+nonempty prefix spanning every response chunk; PARTIAL otherwise. Unknown
+prefix tokens do not change status. Trailing tokens in an incomplete suffix
+are not looked up, even on HIT.
+
+With two 256-token chunks and a 512-token prompt:
+
+| Returned placements | Status | Cached chunks | Cached tokens |
+|---|---|---|---|
+| TP=2: first chunk on both ranks; second on rank 0 only | PARTIAL | 1/2 | 256 |
+| TP=1: first chunk unplaced; second placed | MISS | 0/2 | 0 |
+| TP=1: both chunks placed | HIT | 2/2 | 512 |
+
+These are eventually consistent, advisory directory hints: placements and
+metadata are read separately. Completeness covers only returned rows, not
+absent or unreported object groups. It does not certify an atomic snapshot,
+live availability or successful serving/retrieval.
 
 Validate consumed fields only: object body, integer chunks in
 `0..prompt_tokens`, result/key objects, nonempty string hashes and placement
 tier/backend, integer token-ID lists. Reject boolean counts/IDs, inconsistent
 nonempty lengths per hash, distinct-hash totals differing from chunks and
-known cached-token sums exceeding prompt length (even with other unknown hits).
-Empty metadata and unrelated wire fields are valid. Invalid replies raise
-`ValueError`, never an empty success report.
+known placed-token sums exceeding prompt length (even with other unknown
+metadata). Validate the whole reply before selecting the prefix: this bound
+sums each hash with any placement once, including partial chunks and hashes
+after a gap, rather than only the reported prefix. Malformed suffix rows and
+inconsistent suffix lengths must still fail. Empty metadata and unrelated wire
+fields are valid; no unreported ranks/groups or lengths are inferred. Invalid
+replies raise `ValueError`, never an empty success report.
 
 
 ---

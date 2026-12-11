@@ -87,8 +87,9 @@ has been served.
 Coverage report
 ~~~~~~~~~~~~~~~
 
-For example, a 10-token prompt with two complete chunks, one cached 4-token
-chunk at both ``l1/dram`` and ``l2/fs``, produces:
+For example, a 10-token prompt with two complete chunks, a reusable first
+4-token chunk at both ``l1/dram`` and ``l2/fs``, and an unplaced second chunk,
+produces:
 
 .. code-block:: json
 
@@ -106,25 +107,68 @@ chunk at both ``l1/dram`` and ``l2/fs``, produces:
      }
    }
 
-``cached_chunks_hit`` counts distinct chunk hashes with any placement, not
-rank, object-group, owner or replica rows. ``cached_chunk_location`` counts
-each hash once per tier/backend, with labels sorted. A hash can appear at
-several locations, so their counts need not sum to the fleet hit count.
+Rows are grouped by ``key.chunk_hash_hex`` in first-occurrence response order,
+not hash sort order. A chunk qualifies only when every returned row has at
+least one placement, including each returned rank and object-group row.
+Because chunk hashes are prefix-chained, reusable-prefix coverage stops before
+the first incomplete chunk; later placed chunks cannot contribute.
 
-``cached_tokens_hit`` sums each cached hash's nonempty token metadata once.
-Metadata from another row of the same hash is sufficient; if any cached hash
-has no token metadata, this field is ``null`` in JSON and ``N/A`` in terminal
-output. With no cached chunks it is zero. ``cached_tokens_total`` and
-``prompt_tokens`` both count the full encoded prompt. No chunk size is inferred
-from the prompt length.
+``cached_chunks_hit`` counts each hash in the prefix once, not its rank,
+object-group, owner or replica rows. ``cached_chunks_total`` retains the full
+response chunk count. ``cached_chunk_location`` counts each prefix hash once
+per tier/backend in the union of its placements, with labels sorted. Rows may
+use different locations; no common location is required. Location counts can
+overlap and need not sum to the hit count. These prefix-only counts differ
+from the coordinator's any-placement telemetry.
 
-``cache_status`` is ``MISS`` for zero hits (including zero complete chunks),
-``HIT`` when all nonzero complete chunks have a placement, and ``PARTIAL``
-otherwise. Incomplete trailing tokens are not looked up: a HIT can leave a
-suffix uncached or have unknown cached-token coverage. Any-placement presence
-does not certify every rank or object group, a contiguous reusable prefix, or
-successful retrieval. Placements and token metadata are separate, eventually
-consistent directory observations, not an atomic serving-availability check.
+``cached_tokens_hit`` sums nonempty token metadata lengths once per prefix
+hash. Metadata from another row of the same hash is sufficient. If any hash
+in the prefix has no token metadata, the field is ``null`` in JSON and ``N/A``
+in terminal output. Unknown suffix metadata after a gap does not affect the
+prefix token count. An empty prefix reports zero tokens and no locations.
+``cached_tokens_total`` and ``prompt_tokens`` both count the full encoded
+prompt. No chunk size is inferred from the prompt length.
+
+``cache_status`` is ``MISS`` for an empty prefix (including zero complete
+chunks), ``HIT`` for a nonempty prefix spanning every response chunk, and
+``PARTIAL`` otherwise. Unknown prefix token metadata does not change status.
+Incomplete trailing tokens are not looked up, so HIT can leave trailing
+prompt tokens uncached.
+
+With a 512-token prompt and two 256-token chunks:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 55 15 15 15
+
+   * - Returned placements
+     - Status
+     - Cached chunks
+     - Cached tokens
+   * - TP=2: first chunk on both ranks; second on rank 0 only
+     - PARTIAL
+     - 1/2
+     - 256
+   * - TP=1: first chunk unplaced; second placed
+     - MISS
+     - 0/2
+     - 0
+   * - TP=1: both chunks placed
+     - HIT
+     - 2/2
+     - 512
+
+Placements and token metadata are separate, eventually consistent advisory
+directory hints, not an atomic snapshot or serving-availability check.
+Completeness covers only returned rows: it cannot certify absent or unreported
+object groups or successful retrieval.
+
+The entire reply is validated even after a gap. Malformed rows, inconsistent
+nonempty lengths per hash and mismatched distinct-hash totals fail the lookup.
+The sum of known lengths over all hashes with any placement must not exceed
+the prompt length, including partial chunks and hashes after a gap; unknown
+metadata does not disable this bound. This validation sum is separate from
+reported prefix-only token coverage.
 
 Success exits ``0``. Missing required flags, nonpositive world size and invalid
 authentication configuration exit ``2``. Prompt/document, tokenizer, transport,
